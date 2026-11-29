@@ -29,7 +29,7 @@ export const DAY_WISE_MUSIC_QUERIES: Record<number, string> = {
   3: 'Mataji Na Garba',
 
   // ૪. ગુરુવાર (Thursday) - મોમાઈ કુળદેવી
-  4: 'Momai Kuldevi',
+  4: 'Chamunda Mataji Bhajan',
 
   // ૫. શુક્રવાર (Friday) - લક્ષ્મી માં / અંબે માં ભજન
   5: 'Lakshmi Maa Bhajan',

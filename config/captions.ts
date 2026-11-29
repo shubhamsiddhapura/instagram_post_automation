@@ -67,40 +67,97 @@ export const TITHI_NAMES_GUJ: readonly string[] = [
 ];
 
 /**
- * Calculates dynamic Hindu Panchang Tithi based on Moon and Sun longitudes.
+ * Computes Sun longitude, Moon longitude, and Lahiri sidereal Sun longitude for a given UTC timestamp (ms).
  */
-export function calculateGujaratiPanchang(date: Date = new Date()): PanchangInfo {
-  const jd = (date.getTime() / 86400000.0) + 2440587.5;
+function getAstronomicalState(timestampMs: number): {
+  sunLong: number;
+  moonLong: number;
+  siderealSun: number;
+  diff: number;
+} {
+  const jd = timestampMs / 86400000.0 + 2440587.5;
   const d = jd - 2451545.0;
   const rad = Math.PI / 180;
 
   // Solar longitude
   const L0 = (280.46646 + 0.98564736 * d) % 360;
   const M0 = (357.52911 + 0.98560028 * d) % 360;
-  const C0 = (1.914602 - 0.004817 * (d / 36525)) * Math.sin(M0 * rad) + 0.019993 * Math.sin(2 * M0 * rad);
+  const C0 =
+    (1.914602 - 0.004817 * (d / 36525)) * Math.sin(M0 * rad) +
+    0.019993 * Math.sin(2 * M0 * rad);
   let sunLong = (L0 + C0) % 360;
   if (sunLong < 0) sunLong += 360;
 
   // Lunar longitude
   const Lm = (218.3165 + 13.176396 * d) % 360;
   const Mm = (134.9634 + 13.064993 * d) % 360;
-  let moonLong = (Lm + 6.289 * Math.sin(Mm * rad) - 1.274 * Math.sin((Mm - 2 * (Lm - sunLong)) * rad) + 0.658 * Math.sin(2 * (Lm - sunLong) * rad)) % 360;
+  let moonLong =
+    (Lm +
+      6.289 * Math.sin(Mm * rad) -
+      1.274 * Math.sin((Mm - 2 * (Lm - sunLong)) * rad) +
+      0.658 * Math.sin(2 * (Lm - sunLong)) * rad) %
+    360;
   if (moonLong < 0) moonLong += 360;
 
-  // Angular distance between Moon and Sun
+  // Dynamic Lahiri Ayanamsa (~23.853° at J2000 + ~50.29"/year)
+  const ayanamsa = 23.853 + (d / 365.25) * (50.29 / 3600);
+  const siderealSun = (sunLong - ayanamsa + 360) % 360;
+
   let diff = (moonLong - sunLong) % 360;
   if (diff < 0) diff += 360;
 
+  return { sunLong, moonLong, siderealSun, diff };
+}
+
+/**
+ * Refines an approximate New Moon (Amavasya) timestamp where (moonLong - sunLong) = 0°.
+ */
+function refineNewMoon(approxMs: number): number {
+  let t = approxMs;
+  for (let i = 0; i < 6; i++) {
+    let d = getAstronomicalState(t).diff;
+    if (d > 180) d -= 360; // signed distance in (-180, 180]
+    t -= (d / 12.190749) * 86400000;
+  }
+  return t;
+}
+
+/**
+ * Calculates dynamic Gujarati (Amanta) Hindu Panchang Tithi based on Moon and Sun longitudes.
+ * Uses Amanta lunar month boundaries (New Moon to New Moon), including Adhik Maas support,
+ * and formats date/day in India Standard Time (IST, UTC+05:30).
+ */
+export function calculateGujaratiPanchang(date: Date = new Date()): PanchangInfo {
+  const nowMs = date.getTime();
+  const { diff } = getAstronomicalState(nowMs);
+
   const tithiIndex = Math.floor(diff / 12) + 1; // 1 to 30
-  const siderealSun = (sunLong - 24.1 + 360) % 360;
-  const rashiIndex = Math.floor(siderealSun / 30);
-  const hinduMonth = HINDU_MONTHS_GUJ[(rashiIndex + 1) % 12];
   const tithiName = TITHI_NAMES_GUJ[(tithiIndex - 1) % 30];
 
-  const day = String(date.getDate()).padStart(2, '0');
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const year = date.getFullYear();
-  const dayName = GUJARATI_DAYS[date.getDay()];
+  // Find the enclosing Amanta lunar month: previous New Moon -> next New Moon
+  const SYNODIC_MONTH_MS = 29.530588853 * 86400000;
+  const approxPrevNewMoon = nowMs - (diff / 360) * SYNODIC_MONTH_MS;
+  const prevNewMoon = refineNewMoon(approxPrevNewMoon);
+  const nextNewMoon = refineNewMoon(prevNewMoon + SYNODIC_MONTH_MS);
+
+  const rashiStart = Math.floor(getAstronomicalState(prevNewMoon).siderealSun / 30);
+  const rashiEnd = Math.floor(getAstronomicalState(nextNewMoon).siderealSun / 30);
+
+  let hinduMonth: string;
+  if (rashiStart === rashiEnd) {
+    // No Solar Sankranti occurred in this lunar month -> Adhik Maas
+    hinduMonth = `અધિક ${HINDU_MONTHS_GUJ[(rashiStart + 1) % 12]}`;
+  } else {
+    // Standard Amanta month is named after the Solar Rashi entered during the lunar month
+    hinduMonth = HINDU_MONTHS_GUJ[(rashiStart + 1) % 12];
+  }
+
+  // Always format date and weekday in IST (UTC+05:30) regardless of server timezone
+  const istDate = new Date(nowMs + 5.5 * 3600000);
+  const day = String(istDate.getUTCDate()).padStart(2, '0');
+  const month = String(istDate.getUTCMonth() + 1).padStart(2, '0');
+  const year = istDate.getUTCFullYear();
+  const dayName = GUJARATI_DAYS[istDate.getUTCDay()];
 
   return {
     dateStr: `${day}/${month}/${year}`,
