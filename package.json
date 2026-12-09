@@ -10,11 +10,9 @@
     "build": "tsc",
     "wa:scan": "tsx scripts/scan-wa-qr.ts",
     "wa:groups": "tsx scripts/scan-wa-qr.ts --list-groups",
-    "ig:login": "python src/instagram/ig_bridge.py --login-only",
-    "ig:music": "tsx scripts/search-insta-music.ts",
     "test:video": "tsx scripts/test-video.ts",
-    "test:pipeline": "tsx scripts/test-pipeline.ts",
-    "post:last": "tsx scripts/post-last-image.ts",
+    "test:reel": "tsx scripts/test-reel.ts",
+    "test:send": "tsx scripts/test-send.ts",
     "session:pack": "tsx scripts/pack-session.ts",
     "postinstall": "node scripts/patch-baileys.js"
   },

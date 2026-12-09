@@ -25,9 +25,14 @@ import Logger from '../utils/logger';
 import reelQueue from '../utils/queue';
 import { generateReelFromImage } from '../video/reelGenerator';
 import { frameDarshanImage } from '../video/imageFramer';
-import { generateReelCaption, generateWhatsAppShareMessage } from '../../config/captions';
+import { calculateGujaratiPanchang, generateReelCaption } from '../../config/captions';
 import { getMusicQueryForDay } from '../../config/music';
-import { uploadReel, prepareOfficialTrack } from '../instagram/uploader';
+import {
+  sendReelToAdmins,
+  sendFailureToAdmins,
+  setWhatsAppSocket,
+  SendReelParams
+} from './adminNotifier';
 import { downloadWhatsAppImage, isImageMessage, getImageCaption } from './mediaHelper';
 import { deleteFile } from '../utils/cleanup';
 
@@ -76,12 +81,15 @@ export class WhatsAppClient {
   private _isReconnecting = false;
   private _groups = new Map<string, string>();
   private _processedMessageIds = new Set<string>();
+  private _lastReel: SendReelParams | null = null;
+  private _lastProcessedTime: Date | null = null;
 
   /**
    * Safely closes and removes all listeners from the active WhatsApp socket.
    * Prevents multiple conflicting socket connections in the same process.
    */
   public async stop(): Promise<void> {
+    setWhatsAppSocket(null);
     if (this._sock) {
       try {
         this._sock.ev.removeAllListeners('connection.update');
@@ -156,6 +164,7 @@ export class WhatsAppClient {
 
         if (connection === 'close') {
           this._isReady = false;
+          setWhatsAppSocket(null);
           const statusCode = (lastDisconnect?.error instanceof Boom)
             ? lastDisconnect.error.output.statusCode
             : null;
@@ -191,6 +200,7 @@ export class WhatsAppClient {
         if (connection === 'open') {
           this._isReady = true;
           this._isReconnecting = false;
+          setWhatsAppSocket(this._sock);
           logger.success('✅ Connected to WhatsApp successfully!');
           await this._loadAndDisplayGroups();
         }
@@ -250,22 +260,110 @@ export class WhatsAppClient {
   }
 
   /**
-   * Processes an incoming message to check if it's an image strictly from the target group.
+   * Handles !resend and !status commands from authorized admins in private/self chat.
+   */
+  private async _handleAdminCommand(msg: WAMessage, remoteJid: string): Promise<void> {
+    if (!msg.message) return;
+
+    const text = (
+      msg.message.conversation ||
+      msg.message.extendedTextMessage?.text ||
+      ''
+    ).trim();
+
+    if (!text.startsWith('!')) return;
+
+    const command = text.split(/\s+/)[0].toLowerCase();
+    if (command !== '!resend' && command !== '!status') return;
+
+    const chatNumber = extractNumericGroupId(remoteJid);
+    const botOwnerNumber = extractNumericGroupId(this._sock?.user?.id);
+
+    const isAdminChat = config.adminWhatsAppNumbers.includes(chatNumber);
+    const isAdminSelfChat =
+      Boolean(msg.key.fromMe) &&
+      Boolean(botOwnerNumber) &&
+      config.adminWhatsAppNumbers.includes(botOwnerNumber) &&
+      (chatNumber === botOwnerNumber || remoteJid.endsWith('@lid'));
+
+    if (!isAdminChat && !isAdminSelfChat) {
+      return;
+    }
+
+    const msgId = msg.key.id;
+    if (msgId) {
+      if (this._processedMessageIds.has(msgId)) return;
+      this._processedMessageIds.add(msgId);
+    }
+
+    if (command === '!resend') {
+      if (this._lastReel && fs.existsSync(this._lastReel.videoPath)) {
+        logger.info(`🔁 Admin requested !resend from ${remoteJid}`);
+        await this.sendMessage(remoteJid, '🔄 Re-sending the most recent Darshan Reel...', msg);
+        await sendReelToAdmins(this._lastReel);
+      } else {
+        await this.sendMessage(remoteJid, 'No recent Reel available', msg);
+      }
+      return;
+    }
+
+    if (command === '!status') {
+      const mem = process.memoryUsage();
+      const rssMB = Math.round(mem.rss / 1024 / 1024);
+      const heapUsedMB = Math.round(mem.heapUsed / 1024 / 1024);
+      const uptimeSec = Math.floor(process.uptime());
+      const hours = Math.floor(uptimeSec / 3600);
+      const mins = Math.floor((uptimeSec % 3600) / 60);
+      const secs = uptimeSec % 60;
+
+      const allowedGroupIds = config.targetGroupJid
+        .split(',')
+        .map(id => extractNumericGroupId(id))
+        .filter(Boolean);
+      const targetNames = allowedGroupIds
+        .map(id => this._groups.get(id + '@g.us') || this._groups.get(id) || id)
+        .join(', ');
+
+      const lastTimeStr = this._lastProcessedTime
+        ? this._lastProcessedTime.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) + ' IST'
+        : 'None yet';
+
+      const statusText = [
+        '🤖 *Bot Status*',
+        `• Uptime: ${hours}h ${mins}m ${secs}s`,
+        `• Memory: ${rssMB} MB RSS / ${heapUsedMB} MB Heap`,
+        `• Queue length: ${reelQueue.pendingCount}`,
+        `• Last processed: ${lastTimeStr}`,
+        `• Target group: ${targetNames || 'Not set'}`
+      ].join('\n');
+
+      await this.sendMessage(remoteJid, statusText, msg);
+    }
+  }
+
+  /**
+   * Processes an incoming message to check if it's an image strictly from the target group,
+   * or an admin command in a private chat.
    */
   private async _handleIncomingMessage(msg: WAMessage): Promise<void> {
     if (!msg.message || !msg.key) return;
-   // if (msg.key.fromMe) return; // Don't process our own messages
 
     const remoteJid = msg.key.remoteJid;
     if (!remoteJid) return;
 
-    // 0. Deduplication check
+    // 0. Check private/self chats strictly for admin commands (!resend, !status)
+    if (remoteJid.endsWith('@s.whatsapp.net') || remoteJid.endsWith('@lid')) {
+      await this._handleAdminCommand(msg, remoteJid);
+      return;
+    }
+
+    // 0b. Deduplication check
     const msgId = msg.key.id;
     if (msgId && this._processedMessageIds.has(msgId)) {
       return;
     }
 
-    // 1. Must be a WhatsApp group (@g.us). Never process private chats, status broadcasts, or channels!
+    // 1. Must be a WhatsApp group (@g.us). Never process status broadcasts or channels!
     if (!remoteJid.endsWith('@g.us')) return;
 
     // 2. Strict Target Group Enforcement:
@@ -327,64 +425,78 @@ export class WhatsAppClient {
       logger.info(`📝 Caption attached in WhatsApp: "${waCaption}"`);
     }
 
-    // Enqueue the complete Reel creation & publication pipeline
+    // Enqueue the complete Reel creation & admin delivery pipeline
     reelQueue.add(`Reel for image from ${groupName}`, async () => {
       let downloadedImagePath: string | null = null;
+      let framedImagePath: string | null = null;
       let generatedVideoPath: string | null = null;
+      const panchang = calculateGujaratiPanchang(msgDate);
 
       try {
         // Step 1: Download image from WhatsApp
         downloadedImagePath = await downloadWhatsAppImage(msg);
 
-        // Step 2: Automatically frame raw darshan photo into official Shree MomaiDham template
-        const framedImagePath = await frameDarshanImage(downloadedImagePath);
+        // Step 2: Frame raw darshan photo into official Shree MomaiDham template
+        framedImagePath = await frameDarshanImage(downloadedImagePath);
 
-        // Step 3: Fetch and prepare today's official Instagram devotional music (Mataji only)
-        const musicQuery = getMusicQueryForDay();
-        logger.info(`🎵 Day-wise music query for today: "${musicQuery}"`);
-        const preparedTrack = await prepareOfficialTrack(musicQuery);
+        // Step 3: Render Reel with FFmpeg (silent by default unless BAKE_LOCAL_MUSIC=true)
+        generatedVideoPath = await generateReelFromImage(framedImagePath);
 
-        // Step 4: Generate Reel with official audio baked in & framed template
-        generatedVideoPath = await generateReelFromImage(framedImagePath, {
-          audioPath: preparedTrack?.audioPath,
-          audioStartTime: preparedTrack?.startTimeSeconds
-        });
+        // Step 4: Format Gujarati caption & today's suggested Instagram song
+        const instagramCaption = generateReelCaption({ customText: waCaption, date: msgDate });
+        const songSuggestion = getMusicQueryForDay(msgDate);
 
-        // Step 5: Format Gujarati Instagram caption
-        const instagramCaption = generateReelCaption({ customText: waCaption });
+        // Step 5: Send Reel MP4 + ready-to-copy instructions to admin(s) via WhatsApp
+        const reelPayload: SendReelParams = {
+          videoPath: generatedVideoPath,
+          caption: instagramCaption,
+          songSuggestion,
+          dateLabel: panchang.dateStr
+        };
+        const sendResult = await sendReelToAdmins(reelPayload);
+        this._lastProcessedTime = new Date();
 
-        // Step 6: Publish Reel to Instagram
-        const uploadResult = await uploadReel(generatedVideoPath, instagramCaption, {
-          thumbnailPath: framedImagePath,
-          musicQuery: musicQuery,
-          trackId: preparedTrack?.trackId
-        });
-
-        // Step 7: Share link of Reel back to that WhatsApp group
-        if (uploadResult.success && !uploadResult.skipped) {
-          const reelUrl = uploadResult.url || (uploadResult.mediaId ? `https://www.instagram.com/reel/${uploadResult.mediaId}/` : '');
-          if (reelUrl) {
-            const shareText = generateWhatsAppShareMessage(reelUrl, msgDate);
-            await this.sendMessage(remoteJid, shareText, msg);
-            logger.success(`📲 Shared Reel link to WhatsApp group "${groupName}": ${reelUrl}`);
-          }
+        // Step 6: Cleanup temp files, keeping ONLY the single most recent Reel MP4 for !resend
+        if (config.deleteTempAfterUpload) {
+          deleteFile(downloadedImagePath);
+        }
+        if (framedImagePath && framedImagePath !== downloadedImagePath) {
+          deleteFile(framedImagePath);
         }
 
-        // Step 8: Comprehensive cleanup & memory optimization
-        if (uploadResult.success) {
-          if (config.deleteTempAfterUpload) {
-            deleteFile(downloadedImagePath);
-            deleteFile(generatedVideoPath);
+        if (sendResult.success) {
+          if (this._lastReel && this._lastReel.videoPath !== generatedVideoPath) {
+            deleteFile(this._lastReel.videoPath);
           }
-          // Always clean up intermediate framed image and audio to save RAM/disk
-          if (framedImagePath && framedImagePath !== downloadedImagePath) {
-            deleteFile(framedImagePath);
+          this._lastReel = reelPayload;
+        } else {
+          // Keep failed-send video so !resend can retry
+          if (this._lastReel && this._lastReel.videoPath !== generatedVideoPath) {
+            deleteFile(this._lastReel.videoPath);
           }
-          if (preparedTrack?.audioPath) {
-            deleteFile(preparedTrack.audioPath);
-          }
+          this._lastReel = reelPayload;
+          logger.warn('⚠️ Sending to admin failed; kept generated MP4 for !resend.');
         }
 
+      } catch (err: unknown) {
+        const msgStr = err instanceof Error ? err.message : String(err);
+        logger.error(`Pipeline failed for image: ${msgStr}`, err);
+
+        // Notify admin with reason and original image so they can still post manually
+        await sendFailureToAdmins({
+          reason: msgStr,
+          imagePath: downloadedImagePath,
+          dateLabel: panchang.dateStr
+        });
+
+        if (config.deleteTempAfterUpload) {
+          deleteFile(downloadedImagePath);
+        }
+        if (framedImagePath && framedImagePath !== downloadedImagePath) {
+          deleteFile(framedImagePath);
+        }
+        throw err;
+      } finally {
         // Free memory immediately via V8 garbage collector if exposed
         if (typeof (global as any).gc === 'function') {
           try {
@@ -392,11 +504,6 @@ export class WhatsAppClient {
             logger.info('🧹 Explicit garbage collection executed.');
           } catch {}
         }
-
-      } catch (err: unknown) {
-        const msgStr = err instanceof Error ? err.message : String(err);
-        logger.error(`Pipeline failed for image: ${msgStr}`, err);
-        throw err;
       }
     });
   }

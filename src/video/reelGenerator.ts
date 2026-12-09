@@ -22,29 +22,38 @@ export interface ReelOptions {
 }
 
 /**
- * Returns a random MP3 file path from the music directory.
+ * Returns a weekday-selected audio track from the music directory (sorted deterministically),
+ * or null if the directory is missing or empty.
  */
-export function getRandomAudioTrack(): string | null {
+export function getAudioTrackForWeekday(date: Date = new Date()): string | null {
   const musicDir = config.musicDir;
   if (!fs.existsSync(musicDir)) {
     return null;
   }
 
-  const files = fs.readdirSync(musicDir).filter((f) => {
-    const ext = path.extname(f).toLowerCase();
-    return ext === '.mp3' || ext === '.m4a' || ext === '.wav' || ext === '.mp4';
-  });
+  const files = fs
+    .readdirSync(musicDir)
+    .filter((f) => {
+      const ext = path.extname(f).toLowerCase();
+      return ext === '.mp3' || ext === '.m4a' || ext === '.wav' || ext === '.mp4';
+    })
+    .sort();
 
   if (files.length === 0) {
     return null;
   }
 
-  const selected = files[Math.floor(Math.random() * files.length)];
+  // Pick deterministically by weekday (IST)
+  const istDate = new Date(date.getTime() + 5.5 * 3600000);
+  const weekday = istDate.getUTCDay();
+  const selected = files[weekday % files.length];
   return path.join(musicDir, selected);
 }
 
 /**
- * Converts a static image and background music into a professional 9:16 Instagram Reel.
+ * Converts a static image into a 9:16 1080x1920 MP4 Reel.
+ * Silent by default (BAKE_LOCAL_MUSIC=false) so admins can attach Instagram's official music,
+ * or bakes a weekday-matched local track if BAKE_LOCAL_MUSIC=true.
  */
 export function generateReelFromImage(imagePath: string, options: ReelOptions = {}): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -60,14 +69,21 @@ export function generateReelFromImage(imagePath: string, options: ReelOptions = 
     const outputFilename = `reel_${Date.now()}_${Math.random().toString(36).substring(2, 7)}.mp4`;
     const outputPath = options.outputPath || path.join(config.tempVideosDir, outputFilename);
 
-    // Audio file
-    const audioTrack = options.audioPath || getRandomAudioTrack();
+    // Audio track: silent by default unless BAKE_LOCAL_MUSIC=true (or explicit audioPath provided)
+    let audioTrack: string | null = null;
+    if (options.audioPath && fs.existsSync(options.audioPath)) {
+      audioTrack = options.audioPath;
+    } else if (config.bakeLocalMusic) {
+      audioTrack = getAudioTrackForWeekday();
+    }
 
     logger.info(`🎬 Generating ${duration}s Reel for image: ${path.basename(imagePath)}`);
     if (audioTrack) {
-      logger.info(`🎵 Audio track selected: ${path.basename(audioTrack)}`);
+      logger.info(`🎵 Baking local audio track: ${path.basename(audioTrack)}`);
+    } else if (config.bakeLocalMusic) {
+      logger.warn(`⚠️ BAKE_LOCAL_MUSIC=true but no audio files found in ${config.musicDir}. Rendering silent video.`);
     } else {
-      logger.warn(`⚠️ No audio files found in ${config.musicDir}. Video will be created without audio.`);
+      logger.info(`🔇 Rendering silent video (BAKE_LOCAL_MUSIC=false) — admin will add Instagram music.`);
     }
 
     const command = ffmpeg();
@@ -80,7 +96,7 @@ export function generateReelFromImage(imagePath: string, options: ReelOptions = 
         `-t ${duration}`
       ]);
 
-    // 2. Audio input (if available) - read exact duration to avoid infinite stream loop memory bloat
+    // 2. Audio input (if enabled & available) - bounded duration, no -stream_loop
     if (audioTrack) {
       const audioInputOpts: string[] = [`-t ${duration}`];
       if (options.audioStartTime && options.audioStartTime > 0) {
@@ -105,15 +121,15 @@ export function generateReelFromImage(imagePath: string, options: ReelOptions = 
     const outputOptions = [
       '-map [outv]',
       '-c:v libx264',
-      '-preset ultrafast',
+      '-preset veryfast',
       '-tune stillimage',
       '-threads 1',
-      '-crf 23',
+      '-crf 21',
       '-pix_fmt yuv420p',
       '-r 30',
       `-t ${duration}`,
-      '-maxrate 2M',
-      '-bufsize 1M',
+      '-maxrate 4M',
+      '-bufsize 2M',
       '-movflags +faststart'
     ];
 
@@ -129,7 +145,7 @@ export function generateReelFromImage(imagePath: string, options: ReelOptions = 
       );
     }
 
-    let lastLoggedSec = -1;
+    let lastLoggedSec = -3;
     (command as any)
       .outputOptions(outputOptions)
       .output(outputPath)

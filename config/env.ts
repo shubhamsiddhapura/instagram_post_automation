@@ -14,22 +14,30 @@ function normalizePhoneNumber(phone?: string): string {
   return cleaned;
 }
 
+function parseAdminNumbers(raw?: string): string[] {
+  if (!raw) return [];
+  return raw
+    .split(',')
+    .map(item => normalizePhoneNumber(item.trim()))
+    .filter(num => num.length >= 8);
+}
+
 export interface AppConfig {
   targetGroupJid: string;
   waSessionDir: string;
   waPairingNumber: string;
 
-  instagramUsername: string;
-  instagramPassword: string;
-  igSessionFile: string;
-  igProxy: string | null;
+  adminWhatsAppNumbers: string[];
+  adminWhatsAppJids: string[];
+  adminSendMode: 'document' | 'video';
+  bakeLocalMusic: boolean;
+  dryRun: boolean;
 
   reelDuration: number;
   musicDir: string;
   videoWidth: number;
   videoHeight: number;
 
-  enableAutoUpload: boolean;
   deleteTempAfterUpload: boolean;
 
   darshanStartHour: number;
@@ -40,17 +48,22 @@ export interface AppConfig {
   tempVideosDir: string;
 }
 
+const rawSendMode = (process.env.ADMIN_SEND_MODE || 'document').trim().toLowerCase();
+const adminSendMode: 'document' | 'video' = rawSendMode === 'video' ? 'video' : 'document';
+const adminWhatsAppNumbers = parseAdminNumbers(process.env.ADMIN_WHATSAPP_NUMBERS);
+
 const config: AppConfig = {
   // WhatsApp settings
   targetGroupJid: process.env.TARGET_WHATSAPP_GROUP_JID ? process.env.TARGET_WHATSAPP_GROUP_JID.trim() : '',
   waSessionDir: path.resolve(process.cwd(), process.env.WA_SESSION_DIR || './wa-session'),
   waPairingNumber: normalizePhoneNumber(process.env.WA_PAIRING_PHONE_NUMBER),
 
-  // Instagram credentials
-  instagramUsername: process.env.INSTAGRAM_USERNAME ? process.env.INSTAGRAM_USERNAME.trim() : '',
-  instagramPassword: process.env.INSTAGRAM_PASSWORD ? process.env.INSTAGRAM_PASSWORD.trim() : '',
-  igSessionFile: path.resolve(process.cwd(), process.env.IG_SESSION_FILE || './ig_session.json'),
-  igProxy: process.env.IG_PROXY ? process.env.IG_PROXY.trim() : null,
+  // Semi-automatic admin delivery settings
+  adminWhatsAppNumbers,
+  adminWhatsAppJids: adminWhatsAppNumbers.map(num => `${num}@s.whatsapp.net`),
+  adminSendMode,
+  bakeLocalMusic: (process.env.BAKE_LOCAL_MUSIC || 'false').toLowerCase() === 'true',
+  dryRun: (process.env.DRY_RUN || 'false').toLowerCase() === 'true',
 
   // Reel settings
   reelDuration: parseInt(process.env.REEL_DURATION_SECONDS || '15', 10),
@@ -58,9 +71,8 @@ const config: AppConfig = {
   videoWidth: parseInt(process.env.VIDEO_WIDTH || '1080', 10),
   videoHeight: parseInt(process.env.VIDEO_HEIGHT || '1920', 10),
 
-  // Automation flags
-  enableAutoUpload: (process.env.ENABLE_AUTO_UPLOAD || 'false').toLowerCase() === 'true',
-  deleteTempAfterUpload: (process.env.DELETE_TEMP_AFTER_UPLOAD || 'false').toLowerCase() === 'true',
+  // Cleanup flags
+  deleteTempAfterUpload: (process.env.DELETE_TEMP_AFTER_UPLOAD || 'true').toLowerCase() === 'true',
 
   // Daily morning darshan allowed time window (default 5:00 AM to 1:00 PM IST)
   darshanStartHour: parseInt(process.env.DARSHAN_START_HOUR || '5', 10),
@@ -71,5 +83,24 @@ const config: AppConfig = {
   tempImagesDir: path.resolve(process.cwd(), 'temp', 'images'),
   tempVideosDir: path.resolve(process.cwd(), 'temp', 'videos'),
 };
+
+/**
+ * Validates required runtime environment variables and fails fast with clear error messages.
+ */
+export function validateConfig(options: { requireGroup?: boolean; requireAdmins?: boolean } = {}): void {
+  const { requireGroup = true, requireAdmins = true } = options;
+
+  if (requireGroup && !config.targetGroupJid) {
+    throw new Error('TARGET_WHATSAPP_GROUP_JID is missing in .env! Bot will not start to prevent processing non-target groups.');
+  }
+
+  if (requireAdmins && config.adminWhatsAppJids.length === 0) {
+    throw new Error('ADMIN_WHATSAPP_NUMBERS is missing or empty! Provide comma-separated international numbers without "+" (e.g. 919876543210).');
+  }
+
+  if (process.env.ADMIN_SEND_MODE && !['document', 'video'].includes(rawSendMode)) {
+    throw new Error(`Invalid ADMIN_SEND_MODE="${process.env.ADMIN_SEND_MODE}". Must be "document" or "video".`);
+  }
+}
 
 export default config;

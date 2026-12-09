@@ -8,17 +8,19 @@ services:
     envVars:
       - key: TARGET_WHATSAPP_GROUP_JID
         sync: false
-      - key: INSTAGRAM_USERNAME
+      - key: ADMIN_WHATSAPP_NUMBERS
         sync: false
-      - key: INSTAGRAM_PASSWORD
+      - key: ADMIN_SEND_MODE
+        value: "document"
+      - key: BAKE_LOCAL_MUSIC
+        value: "false"
+      - key: WA_SESSION_DATA
         sync: false
-      - key: ENABLE_AUTO_UPLOAD
-        value: "true"
       - key: DARSHAN_START_HOUR
         value: "5"
       - key: DARSHAN_END_HOUR
         value: "13"
-      - key: REEL_DURATION
+      - key: REEL_DURATION_SECONDS
         value: "15"
       - key: DELETE_TEMP_AFTER_UPLOAD
         value: "true"

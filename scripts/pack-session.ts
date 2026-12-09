@@ -2,9 +2,9 @@
  * scripts/pack-session.ts
  * Run: npm run session:pack
  *
- * 1. Bundles active WhatsApp credentials and Instagram session into assets/session.tar.gz
- * 2. Generates compact cloud environment variables (WA_SESSION_DATA & IG_SESSION_DATA)
- *    so your sessions survive all Render restarts and container rebuilds!
+ * 1. Bundles active WhatsApp credentials into assets/session.tar.gz
+ * 2. Generates the compact WA_SESSION_DATA cloud environment variable
+ *    so your WhatsApp session survives Render restarts and container rebuilds!
  */
 
 import fs from 'fs';
@@ -14,7 +14,6 @@ import { execSync } from 'child_process';
 
 const waDir = path.resolve(process.cwd(), 'wa-session');
 const waCreds = path.join(waDir, 'creds.json');
-const igCreds = path.resolve(process.cwd(), 'ig_session.json');
 const archivePath = path.resolve(process.cwd(), 'assets', 'session.tar.gz');
 
 if (!fs.existsSync(waCreds)) {
@@ -22,7 +21,7 @@ if (!fs.existsSync(waCreds)) {
   process.exit(1);
 }
 
-console.log('📦 Packaging essential authentication credentials...');
+console.log('📦 Packaging essential WhatsApp authentication credentials...');
 
 // 1. Pack essential files into assets/session.tar.gz (excluding thousands of temporary lid-mappings)
 try {
@@ -41,14 +40,7 @@ try {
     }
   }
 
-  const packItems = ['wa-session'];
-  if (fs.existsSync(igCreds)) {
-    fs.copyFileSync(igCreds, path.join(tempPackDir, 'ig_session.json'));
-    packItems.push('ig_session.json');
-  }
-
-  // Create tar archive from clean directory
-  execSync(`tar -czf "${archivePath}" -C "${tempPackDir}" ${packItems.join(' ')}`);
+  execSync(`tar -czf "${archivePath}" -C "${tempPackDir}" wa-session`);
   fs.rmSync(tempPackDir, { recursive: true, force: true });
   console.log(`✅ Successfully updated: ${archivePath}`);
 } catch (err: unknown) {
@@ -56,39 +48,24 @@ try {
   console.warn(`⚠️ Could not update tar archive: ${msg}`);
 }
 
-// 2. Generate cloud environment variables
+// 2. Generate cloud environment variable
 const rawWa = fs.readFileSync(waCreds, 'utf8');
 const waGzipped = zlib.gzipSync(Buffer.from(rawWa, 'utf8')).toString('base64');
 
-let igGzipped = '';
-if (fs.existsSync(igCreds)) {
-  const rawIg = fs.readFileSync(igCreds, 'utf8');
-  igGzipped = zlib.gzipSync(Buffer.from(rawIg, 'utf8')).toString('base64');
-}
-
 console.log('\n=============================================================================');
-console.log('🌟 PERSISTENT CLOUD ENVIRONMENT VARIABLES (Render / Docker / Railway)');
+console.log('🌟 PERSISTENT CLOUD ENVIRONMENT VARIABLE (Render / Docker / Railway)');
 console.log('=============================================================================');
-console.log('Add these Environment Variables in your Render Dashboard to ensure WhatsApp');
-console.log('and Instagram stay connected permanently, even across restarts and resets!\n');
+console.log('Add this Environment Variable in your Render Dashboard to ensure WhatsApp');
+console.log('stays connected permanently, even across restarts and resets!\n');
 
-console.log('1️⃣ Variable Name: WA_SESSION_DATA');
-console.log('   Value:');
+console.log('Variable Name: WA_SESSION_DATA');
+console.log('Value:');
 console.log(waGzipped);
 console.log('');
-
-if (igGzipped) {
-  console.log('2️⃣ Variable Name: IG_SESSION_DATA');
-  console.log('   Value:');
-  console.log(igGzipped);
-  console.log('');
-}
 
 console.log('=============================================================================');
 console.log('👉 How to Apply:');
 console.log('1. Go to your Render Dashboard -> Your Service -> Environment');
 console.log('2. Add WA_SESSION_DATA with the value printed above');
-console.log('3. Add IG_SESSION_DATA with the value printed above');
-console.log('4. Click "Save Changes"');
-console.log('From now on, whenever Render resets or deploys, your sessions will stay 100% active!');
+console.log('3. Click "Save Changes"');
 console.log('=============================================================================\n');

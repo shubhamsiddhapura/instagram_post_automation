@@ -16,16 +16,14 @@ function decodeGzipOrPlain(raw: string): string {
 }
 
 /**
- * Checks if session files exist.
+ * Checks if WhatsApp session files exist.
  * Supports:
  * 1. WA_SESSION_DATA environment variable (survives all ephemeral resets without disks)
- * 2. IG_SESSION_DATA environment variable
- * 3. Fallback extraction from assets/session.tar.gz archive
+ * 2. Fallback extraction from assets/session.tar.gz archive
  */
 export function ensureSessionsRestored(): void {
   const waDir = path.resolve(process.cwd(), 'wa-session');
   const waCreds = path.join(waDir, 'creds.json');
-  const igCreds = path.resolve(process.cwd(), 'ig_session.json');
   const archivePath = path.resolve(process.cwd(), 'assets', 'session.tar.gz');
 
   // 1. WhatsApp session restoration from Environment Variable (Permanent on cloud)
@@ -41,24 +39,12 @@ export function ensureSessionsRestored(): void {
     }
   }
 
-  // 2. Instagram session restoration from Environment Variable
-  if (process.env.IG_SESSION_DATA && !fs.existsSync(igCreds)) {
-    try {
-      const decoded = decodeGzipOrPlain(process.env.IG_SESSION_DATA);
-      fs.writeFileSync(igCreds, decoded, 'utf8');
-      logger.success('✅ Restored Instagram session from IG_SESSION_DATA environment variable!');
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      logger.error(`Failed to decode IG_SESSION_DATA: ${msg}`);
-    }
-  }
-
-  // 3. Fallback: extract from bundled archive
-  if ((!fs.existsSync(waCreds) || !fs.existsSync(igCreds)) && fs.existsSync(archivePath)) {
-    logger.info('📦 Restoring pre-authenticated sessions from bundled archive...');
+  // 2. Fallback: extract from bundled archive
+  if (!fs.existsSync(waCreds) && fs.existsSync(archivePath)) {
+    logger.info('📦 Restoring pre-authenticated WhatsApp session from bundled archive...');
     try {
       execSync(`tar -xzf "${archivePath}" -C "${process.cwd()}"`);
-      logger.success('✅ Pre-authenticated WhatsApp and Instagram sessions restored successfully!');
+      logger.success('✅ Pre-authenticated WhatsApp session restored successfully!');
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       logger.warn(`Could not extract session archive: ${msg}`);

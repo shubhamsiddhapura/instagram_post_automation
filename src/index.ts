@@ -1,5 +1,5 @@
 import http from 'http';
-import config from '../config/env';
+import config, { validateConfig } from '../config/env';
 import Logger from './utils/logger';
 import { ensureDirectories } from './utils/cleanup';
 import { ensureSessionsRestored } from './utils/sessionSync';
@@ -32,7 +32,10 @@ function startHealthServer(): http.Server {
           currentTime: new Date().toISOString(),
           targetGroup: config.targetGroupJid,
           darshanWindow: `${config.darshanStartHour}:00 AM - ${config.darshanEndHour}:00 PM`,
-          instagramAccount: config.instagramUsername
+          adminCount: config.adminWhatsAppJids.length,
+          adminSendMode: config.adminSendMode,
+          bakeLocalMusic: config.bakeLocalMusic,
+          dryRun: config.dryRun
         })
       );
       return;
@@ -68,7 +71,7 @@ function startHealthServer(): http.Server {
   <div class="card">
     <div class="header">
       <h1>🌺 શ્રી મોમાઈ ધામ સુરત 🌺</h1>
-      <p style="margin: 0; color: #94a3b8;">WhatsApp Darshan ➔ Instagram Reels Auto-Publisher</p>
+      <p style="margin: 0; color: #94a3b8;">WhatsApp Darshan ➔ Framed Reel ➔ Admin Delivery</p>
       <div style="margin-top: 1rem;">
         <span class="badge ${isReady ? 'online' : 'connecting'}">
           ${isReady ? '● WHATSAPP CONNECTED & ACTIVE' : '○ INITIALIZING / CONNECTING...'}
@@ -77,8 +80,8 @@ function startHealthServer(): http.Server {
     </div>
     <div class="stats">
       <div class="stat-box">
-        <div class="stat-label">Instagram Target</div>
-        <div class="stat-value">@${config.instagramUsername}</div>
+        <div class="stat-label">Admin Recipients</div>
+        <div class="stat-value">${config.adminWhatsAppJids.length} (${config.adminSendMode})</div>
       </div>
       <div class="stat-box">
         <div class="stat-label">Darshan Window</div>
@@ -119,13 +122,22 @@ function startHealthServer(): http.Server {
 async function main(): Promise<void> {
   console.log('\n======================================================');
   console.log('       🌺 MomaiDham Automation System 🌺              ');
-  console.log('   WhatsApp Group Image ➔ Instagram Reels Publisher   ');
+  console.log('   WhatsApp Darshan ➔ Framed Reel ➔ Admin Delivery    ');
   console.log('======================================================\n');
 
-  // 1. Auto-restore sessions if on a fresh cloud container
+  // 1. Validate required environment variables early (fail fast)
+  try {
+    validateConfig({ requireGroup: true, requireAdmins: true });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    logger.error(`❌ FATAL: ${msg}`);
+    process.exit(1);
+  }
+
+  // 2. Auto-restore WhatsApp session if on a fresh cloud container
   ensureSessionsRestored();
 
-  // 2. Ensure required directories exist
+  // 3. Ensure required directories exist
   ensureDirectories([
     config.tempDir,
     config.tempImagesDir,
@@ -134,17 +146,13 @@ async function main(): Promise<void> {
     config.waSessionDir
   ]);
 
-  logger.info(`Operating Mode: ${config.enableAutoUpload ? '🚀 LIVE (Uploads to Instagram)' : '🧪 TEST (Local Reel Generation Only)'}`);
-  
-  if (!config.targetGroupJid) {
-    logger.error('❌ FATAL: TARGET_WHATSAPP_GROUP_JID is missing in .env! Bot will not start to prevent processing non-target groups.');
-    process.exit(1);
-  }
+  logger.info(`Operating Mode: ${config.dryRun ? '🧪 DRY_RUN (Logs only, no WhatsApp sends)' : '🚀 LIVE (Delivers finished Reel to Admins)'}`);
   logger.info(`🎯 Target WhatsApp Group: ${config.targetGroupJid}`);
-  logger.info(`⏰ Daily Darshan Window: ${config.darshanStartHour}:00 AM - ${config.darshanEndHour}:00 PM (Only morning images will be posted)`);
-  logger.info(`Reel Duration: ${config.reelDuration} seconds`);
-  logger.info(`Video Canvas: ${config.videoWidth}x${config.videoHeight} (9:16 vertical)`);
-  logger.info(`Music Directory: ${config.musicDir}`);
+  logger.info(`👤 Admin Recipients (${config.adminSendMode} mode): ${config.adminWhatsAppJids.join(', ')}`);
+  logger.info(`⏰ Daily Darshan Window: ${config.darshanStartHour}:00 AM - ${config.darshanEndHour}:00 PM (Only morning images will be processed)`);
+  logger.info(`🎬 Reel Duration: ${config.reelDuration} seconds | Audio: ${config.bakeLocalMusic ? 'Local weekday track' : 'Silent (admin adds IG music)'}`);
+  logger.info(`📐 Video Canvas: ${config.videoWidth}x${config.videoHeight} (9:16 vertical)`);
+  logger.info(`🎵 Music Directory: ${config.musicDir}`);
 
   // 3. Start HTTP Ping server immediately so Render detects port binding
   startHealthServer();
