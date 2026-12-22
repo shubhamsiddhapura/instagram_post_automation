@@ -27,7 +27,7 @@ import { generateReelFromImage } from '../video/reelGenerator';
 import { frameDarshanImage } from '../video/imageFramer';
 import { calculateGujaratiPanchang, generateReelCaption } from '../../config/captions';
 import { getMusicQueryForDay } from '../../config/music';
-import { findSongs, publishReel, isInstagramConfigured, Song } from '../instagram/publisher';
+import { findSongs, publishReel, isAlreadyOnInstagram, isInstagramConfigured, Song } from '../instagram/publisher';
 import {
   sendReelToAdmins,
   sendFailureToAdmins,
@@ -569,7 +569,19 @@ export class WhatsAppClient {
           config.adminWhatsAppJids.length > 0 &&
           !alreadyPostedFor(reelPayload.dateLabel)
         ) {
-          await this._handleInstagramCommand('!post', 1, config.adminWhatsAppJids[0]);
+          const adminJid = config.adminWhatsAppJids[0];
+          try {
+            if (await isAlreadyOnInstagram(reelPayload.dateLabel)) {
+              logger.info(`Already on Instagram for ${reelPayload.dateLabel}, skipping auto-post.`);
+              fs.writeFileSync(LAST_POSTED_FILE, reelPayload.dateLabel);
+            } else {
+              await this._handleInstagramCommand('!post', 1, adminJid);
+            }
+          } catch (err: unknown) {
+            const reason = err instanceof Error ? err.message : String(err);
+            logger.error(`Auto-post check failed: ${reason}`);
+            await this.sendMessage(adminJid, `❌ Auto-post skipped: ${reason}\nSend !post to try again.`);
+          }
         }
 
       } catch (err: unknown) {

@@ -55,6 +55,15 @@ export async function findSongs(query: string): Promise<Song[]> {
   return [];
 }
 
+/**
+ * Checks Instagram itself for a recent post whose caption has this date.
+ * Survives server restarts, unlike the local last_posted.txt file.
+ */
+export async function isAlreadyOnInstagram(dateLabel: string): Promise<boolean> {
+  const json = await graph('GET', `${config.igUserId}/media`, { fields: 'caption', limit: '15' });
+  return (json.data || []).some((m: { caption?: string }) => m.caption?.includes(dateLabel));
+}
+
 export async function publishReel(videoPath: string, caption: string, song: Song): Promise<string> {
   const container = await graph('POST', `${config.igUserId}/media`, {
     media_type: 'REELS',
