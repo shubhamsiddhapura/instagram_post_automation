@@ -27,6 +27,7 @@ import { generateReelFromImage } from '../video/reelGenerator';
 import { frameDarshanImage } from '../video/imageFramer';
 import { calculateGujaratiPanchang, generateReelCaption } from '../../config/captions';
 import { getMusicQueryForDay } from '../../config/music';
+import { findSongs, publishReel, isInstagramConfigured, Song } from '../instagram/publisher';
 import {
   sendReelToAdmins,
   sendFailureToAdmins,
@@ -38,6 +39,13 @@ import { deleteFile } from '../utils/cleanup';
 
 const logger = Logger.forModule('WhatsAppClient');
 const baileyLogger = pino({ level: 'silent' });
+
+// Remembers the last posted date so a restart or a second photo never posts twice in a day
+const LAST_POSTED_FILE = path.join(config.tempDir, 'last_posted.txt');
+
+function alreadyPostedFor(dateLabel: string): boolean {
+  return fs.existsSync(LAST_POSTED_FILE) && fs.readFileSync(LAST_POSTED_FILE, 'utf8').trim() === dateLabel;
+}
 
 function extractNumericGroupId(jid?: string | null): string {
   if (!jid) return '';
@@ -83,6 +91,9 @@ export class WhatsAppClient {
   private _processedMessageIds = new Set<string>();
   private _lastReel: SendReelParams | null = null;
   private _lastProcessedTime: Date | null = null;
+  private _songChoices: Song[] = [];
+  private _posting = false;
+  private _postedVideoPath: string | null = null;
 
   /**
    * Safely closes and removes all listeners from the active WhatsApp socket.
@@ -274,12 +285,15 @@ export class WhatsAppClient {
     if (!text.startsWith('!')) return;
 
     const command = text.split(/\s+/)[0].toLowerCase();
-    if (command !== '!resend' && command !== '!status') return;
+    if (!['!resend', '!status', '!songs', '!post'].includes(command)) return;
 
     const chatNumber = extractNumericGroupId(remoteJid);
     const botOwnerNumber = extractNumericGroupId(this._sock?.user?.id);
 
-    const isAdminChat = config.adminWhatsAppNumbers.includes(chatNumber);
+    // With WhatsApp LIDs, the phone number arrives in remoteJidAlt
+    const altNumber = extractNumericGroupId(msg.key.remoteJidAlt);
+    const isAdminChat =
+      config.adminWhatsAppNumbers.includes(chatNumber) || config.adminWhatsAppNumbers.includes(altNumber);
     const isAdminSelfChat =
       Boolean(msg.key.fromMe) &&
       Boolean(botOwnerNumber) &&
@@ -294,6 +308,12 @@ export class WhatsAppClient {
     if (msgId) {
       if (this._processedMessageIds.has(msgId)) return;
       this._processedMessageIds.add(msgId);
+    }
+
+    if (command === '!songs' || command === '!post') {
+      const choice = parseInt(text.split(/\s+/)[1] || '1', 10);
+      await this._handleInstagramCommand(command, choice, remoteJid, msg);
+      return;
     }
 
     if (command === '!resend') {
@@ -338,6 +358,70 @@ export class WhatsAppClient {
       ].join('\n');
 
       await this.sendMessage(remoteJid, statusText, msg);
+    }
+  }
+
+  /**
+   * !songs lists tracks for today's Reel; !post [n] publishes it with track n (default 1).
+   */
+  private async _handleInstagramCommand(
+    command: string,
+    choice: number,
+    jid: string,
+    msg?: WAMessage
+  ): Promise<void> {
+    const reel = this._lastReel;
+    if (!isInstagramConfigured()) {
+      await this.sendMessage(jid, 'Set IG_USER_ID and IG_ACCESS_TOKEN in .env first.', msg);
+      return;
+    }
+    if (!reel || !fs.existsSync(reel.videoPath)) {
+      await this.sendMessage(jid, 'No recent Reel available', msg);
+      return;
+    }
+
+    try {
+      if (command === '!songs' || this._songChoices.length === 0) {
+        this._songChoices = await findSongs(reel.songSuggestion);
+      }
+      if (this._songChoices.length === 0) {
+        await this.sendMessage(jid, 'No matching song found in Instagram library. Please post manually.', msg);
+        return;
+      }
+      if (command === '!songs') {
+        const list = this._songChoices.map((s, i) => `${i + 1}. ${s.title} - ${s.display_artist || ''}`);
+        await this.sendMessage(jid, [...list, '', 'Reply !post 1 (or 2, 3...) to publish.'].join('\n'), msg);
+        return;
+      }
+
+      const song = this._songChoices[choice - 1];
+      if (!song) {
+        await this.sendMessage(jid, 'Invalid song number. Send !songs to see the list.', msg);
+        return;
+      }
+      if (this._posting || this._postedVideoPath === reel.videoPath) {
+        await this.sendMessage(jid, 'This Reel is already posted or being posted.', msg);
+        return;
+      }
+      if (config.dryRun) {
+        await this.sendMessage(jid, `DRY_RUN: would post with "${song.title}".`, msg);
+        return;
+      }
+
+      this._posting = true;
+      try {
+        await this.sendMessage(jid, `⏳ Posting to Instagram with "${song.title}"...`, msg);
+        const link = await publishReel(reel.videoPath, reel.caption, song);
+        this._postedVideoPath = reel.videoPath;
+        fs.writeFileSync(LAST_POSTED_FILE, reel.dateLabel);
+        await this.sendMessage(jid, `✅ Posted! ${link}`, msg);
+      } finally {
+        this._posting = false;
+      }
+    } catch (err: unknown) {
+      const reason = err instanceof Error ? err.message : String(err);
+      logger.error(`Instagram posting failed: ${reason}`);
+      await this.sendMessage(jid, `❌ Instagram post failed: ${reason}\nYou can still post manually.`, msg);
     }
   }
 
@@ -455,6 +539,7 @@ export class WhatsAppClient {
         };
         const sendResult = await sendReelToAdmins(reelPayload);
         this._lastProcessedTime = new Date();
+        this._songChoices = [];
 
         // Step 6: Cleanup temp files, keeping ONLY the single most recent Reel MP4 for !resend
         if (config.deleteTempAfterUpload) {
@@ -476,6 +561,15 @@ export class WhatsAppClient {
           }
           this._lastReel = reelPayload;
           logger.warn('⚠️ Sending to admin failed; kept generated MP4 for !resend.');
+        }
+
+        if (
+          config.igAutoPost &&
+          isInstagramConfigured() &&
+          config.adminWhatsAppJids.length > 0 &&
+          !alreadyPostedFor(reelPayload.dateLabel)
+        ) {
+          await this._handleInstagramCommand('!post', 1, config.adminWhatsAppJids[0]);
         }
 
       } catch (err: unknown) {

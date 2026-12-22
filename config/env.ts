@@ -40,6 +40,10 @@ export interface AppConfig {
 
   deleteTempAfterUpload: boolean;
 
+  igUserId: string;
+  igAccessToken: string;
+  igAutoPost: boolean;
+
   darshanStartHour: number;
   darshanEndHour: number;
 
@@ -70,6 +74,11 @@ const config: AppConfig = {
   musicDir: path.resolve(process.cwd(), process.env.MUSIC_DIR || './assets/music'),
   videoWidth: parseInt(process.env.VIDEO_WIDTH || '1080', 10),
   videoHeight: parseInt(process.env.VIDEO_HEIGHT || '1920', 10),
+
+  // Instagram posting (official Graph API)
+  igUserId: (process.env.IG_USER_ID || '').trim(),
+  igAccessToken: (process.env.IG_ACCESS_TOKEN || '').trim(),
+  igAutoPost: (process.env.IG_AUTO_POST || 'true').toLowerCase() === 'true',
 
   // Cleanup flags
   deleteTempAfterUpload: (process.env.DELETE_TEMP_AFTER_UPLOAD || 'true').toLowerCase() === 'true',

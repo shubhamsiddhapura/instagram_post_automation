@@ -55,7 +55,12 @@ export function buildAdminFollowUpMessage(params: {
     '📝 Caption (copy કરો):',
     params.caption,
     '',
-    '✅ Post કરવાની રીત:',
+    ...(config.igUserId && config.igAccessToken
+      ? config.igAutoPost
+        ? ['🚀 આ Reel Instagram પર આપોઆપ post થાય છે (દિવસની પહેલી photo)', '']
+        : ['🚀 Instagram પર post કરવા અહીં reply કરો: !post', '🎵 ગીત પસંદ કરવા: !songs', '']
+      : []),
+    '✅ Post કરવાની રીત (manual):',
     '1. ઉપરનો video ફોન માં save કરો',
     '2. Instagram > Reel > video select કરો',
     '3. Add Audio માં ઉપર નું ગીત શોધી ઉમેરો > Caption paste કરો > Share'
