@@ -8,6 +8,7 @@ __pycache__/
 # Sessions & credentials
 wa-session/
 ig_session.json
+assets/session.tar.gz
 .env
 
 # Temporary files

@@ -1,53 +1,71 @@
 import fs from 'fs';
 import path from 'path';
 import zlib from 'zlib';
-import { execSync } from 'child_process';
+import config from '../../config/env';
 import Logger from './logger';
 
 const logger = Logger.forModule('SessionSync');
 
-function decodeGzipOrPlain(raw: string): string {
-  const buf = Buffer.from(raw.trim(), 'base64');
-  try {
-    return zlib.gunzipSync(buf).toString('utf8');
-  } catch {
-    return buf.toString('utf8');
+// Render mounts Secret Files here
+const SECRET_FILE = process.env.WA_SESSION_SECRET_FILE || '/etc/secrets/wa_session.txt';
+
+/**
+ * Packs the session folder into one gzipped, base64 string.
+ * Includes the pre-keys and sessions: without them WhatsApp connects,
+ * but incoming messages fail to decrypt (Bad MAC).
+ */
+export function packSession(waDir: string): string {
+  const files: Record<string, string> = {};
+  for (const name of fs.readdirSync(waDir)) {
+    if (!name.endsWith('.json') || name.startsWith('lid-') || name.startsWith('tctoken-')) continue;
+    files[name] = fs.readFileSync(path.join(waDir, name), 'utf8');
   }
+  return zlib.gzipSync(Buffer.from(JSON.stringify(files), 'utf8')).toString('base64');
+}
+
+/** Writes a packed session to disk. Also accepts the older format that held only creds.json. */
+export function unpackSession(raw: string, waDir: string): number {
+  const buf = Buffer.from(raw.trim(), 'base64');
+  let text: string;
+  try {
+    text = zlib.gunzipSync(buf).toString('utf8');
+  } catch {
+    text = buf.toString('utf8');
+  }
+  const parsed = JSON.parse(text);
+  const files: Record<string, string> = parsed['creds.json'] ? parsed : { 'creds.json': text };
+
+  fs.mkdirSync(waDir, { recursive: true });
+  for (const [name, content] of Object.entries(files)) {
+    fs.writeFileSync(path.join(waDir, path.basename(name)), content, 'utf8');
+  }
+  return Object.keys(files).length;
 }
 
 /**
- * Checks if WhatsApp session files exist.
- * Supports:
- * 1. WA_SESSION_DATA environment variable (survives all ephemeral resets without disks)
- * 2. Fallback extraction from assets/session.tar.gz archive
+ * Restores the WhatsApp session on a fresh container, from the Render
+ * Secret File first, then the WA_SESSION_DATA environment variable.
  */
 export function ensureSessionsRestored(): void {
-  const waDir = path.resolve(process.cwd(), 'wa-session');
-  const waCreds = path.join(waDir, 'creds.json');
-  const archivePath = path.resolve(process.cwd(), 'assets', 'session.tar.gz');
+  const waDir = config.waSessionDir;
+  if (fs.existsSync(path.join(waDir, 'creds.json'))) return;
 
-  // 1. WhatsApp session restoration from Environment Variable (Permanent on cloud)
-  if (process.env.WA_SESSION_DATA && !fs.existsSync(waCreds)) {
-    try {
-      if (!fs.existsSync(waDir)) fs.mkdirSync(waDir, { recursive: true });
-      const decoded = decodeGzipOrPlain(process.env.WA_SESSION_DATA);
-      fs.writeFileSync(waCreds, decoded, 'utf8');
-      logger.success('✅ Restored WhatsApp credentials from WA_SESSION_DATA environment variable!');
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      logger.error(`Failed to decode WA_SESSION_DATA: ${msg}`);
-    }
+  const fromFile = fs.existsSync(SECRET_FILE);
+  const raw = fromFile ? fs.readFileSync(SECRET_FILE, 'utf8') : process.env.WA_SESSION_DATA;
+  if (!raw) {
+    logger.warn('No saved WhatsApp session found. A new QR scan is needed.');
+    return;
   }
 
-  // 2. Fallback: extract from bundled archive
-  if (!fs.existsSync(waCreds) && fs.existsSync(archivePath)) {
-    logger.info('📦 Restoring pre-authenticated WhatsApp session from bundled archive...');
-    try {
-      execSync(`tar -xzf "${archivePath}" -C "${process.cwd()}"`);
-      logger.success('✅ Pre-authenticated WhatsApp session restored successfully!');
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      logger.warn(`Could not extract session archive: ${msg}`);
+  const source = fromFile ? 'secret file' : 'WA_SESSION_DATA';
+  try {
+    const count = unpackSession(raw, waDir);
+    logger.success(`✅ Restored WhatsApp session from ${source} (${count} files).`);
+    if (count === 1) {
+      logger.warn('Only creds.json was restored, so messages may fail to decrypt. Run npm run session:pack again.');
     }
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    logger.error(`Failed to restore WhatsApp session from ${source}: ${msg}`);
   }
 }
