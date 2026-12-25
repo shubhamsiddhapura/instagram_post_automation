@@ -9,6 +9,10 @@ const logger = Logger.forModule('SessionSync');
 // Render mounts Secret Files here
 const SECRET_FILE = process.env.WA_SESSION_SECRET_FILE || '/etc/secrets/wa_session.txt';
 
+// Not needed to read messages, and WhatsApp sends them again. Leaving them out keeps the
+// packed session around 80 KB: Render's Docker build fails when a secret is too large.
+const SKIP_PREFIXES = ['lid-', 'tctoken-', 'app-state-sync-version-'];
+
 /**
  * Packs the session folder into one gzipped, base64 string.
  * Includes the pre-keys and sessions: without them WhatsApp connects,
@@ -17,7 +21,7 @@ const SECRET_FILE = process.env.WA_SESSION_SECRET_FILE || '/etc/secrets/wa_sessi
 export function packSession(waDir: string): string {
   const files: Record<string, string> = {};
   for (const name of fs.readdirSync(waDir)) {
-    if (!name.endsWith('.json') || name.startsWith('lid-') || name.startsWith('tctoken-')) continue;
+    if (!name.endsWith('.json') || SKIP_PREFIXES.some(prefix => name.startsWith(prefix))) continue;
     files[name] = fs.readFileSync(path.join(waDir, name), 'utf8');
   }
   return zlib.gzipSync(Buffer.from(JSON.stringify(files), 'utf8')).toString('base64');
