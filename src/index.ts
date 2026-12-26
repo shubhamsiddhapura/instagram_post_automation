@@ -4,6 +4,7 @@ import Logger from './utils/logger';
 import { ensureDirectories } from './utils/cleanup';
 import { ensureSessionsRestored } from './utils/sessionSync';
 import WhatsAppClient from './whatsapp/client';
+import { serveSharedVideo } from './instagram/mediaHost';
 
 const logger = Logger.forModule('Main');
 
@@ -13,6 +14,8 @@ function startHealthServer(): http.Server {
   const port = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 
   const server = http.createServer((req, res) => {
+    if (serveSharedVideo(req, res)) return;
+
     const url = req.url || '/';
 
     if (url === '/ping' || url === '/health') {

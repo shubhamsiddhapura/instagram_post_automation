@@ -3,13 +3,14 @@
  * with a track from Instagram's music library.
  * Needs a Business/Creator account linked to a Facebook Page.
  */
-import fs from 'fs';
 import config from '../../config/env';
 import Logger from '../utils/logger';
+import { shareVideo } from './mediaHost';
 import { MATAJI_KEYWORDS } from '../../config/music';
 
 const logger = Logger.forModule('Instagram');
 const VERSION = process.env.GRAPH_VERSION || 'v22.0';
+const POLL_MS = Number(process.env.IG_POLL_MS) || 15_000;
 const GRAPH = `https://graph.facebook.com/${VERSION}`;
 
 export interface Song {
@@ -65,42 +66,42 @@ export async function isAlreadyOnInstagram(dateLabel: string): Promise<boolean> 
 }
 
 export async function publishReel(videoPath: string, caption: string, song: Song): Promise<string> {
-  const container = await graph('POST', `${config.igUserId}/media`, {
-    media_type: 'REELS',
-    upload_type: 'resumable',
-    caption,
-    share_to_feed: 'true',
-    audio_configuration: JSON.stringify({ audio_id: song.audio_id, audio_volume: 100, video_volume: 1 })
-  });
+  const video = shareVideo(videoPath);
+  try {
+    const container = await graph('POST', `${config.igUserId}/media`, {
+      media_type: 'REELS',
+      video_url: video.url,
+      caption,
+      share_to_feed: 'true',
+      audio_configuration: JSON.stringify({ audio_id: song.audio_id, audio_volume: 100, video_volume: 1 })
+    });
+    await waitUntilProcessed(container.id);
 
-  const bytes = fs.readFileSync(videoPath);
-  const upload = await fetch(`https://rupload.facebook.com/ig-api-upload/${VERSION}/${container.id}`, {
-    method: 'POST',
-    headers: {
-      Authorization: `OAuth ${config.igAccessToken}`,
-      offset: '0',
-      file_size: String(bytes.length)
-    },
-    body: new Uint8Array(bytes)
-  });
-  const uploadJson: any = await upload.json().catch(() => ({}));
-  if (!upload.ok || uploadJson.success === false) {
-    throw new Error(`Instagram upload failed: ${JSON.stringify(uploadJson)}`);
+    const published = await graph('POST', `${config.igUserId}/media_publish`, { creation_id: container.id });
+    const media = await graph('GET', published.id, { fields: 'permalink' }).catch(() => ({}));
+    const link = media.permalink || published.id;
+
+    // Best effort: tells the admin when Instagram published the Reel without the library song
+    const audio = await graph('GET', published.id, { fields: 'media_audio_type' }).catch(() => ({}));
+    logger.info(`Published ${link} | song: ${song.title} (${song.audio_id}) | audio type: ${audio.media_audio_type || 'unknown'}`);
+    if (audio.media_audio_type && audio.media_audio_type !== 'MUSIC') {
+      return `${link}\n⚠️ Instagram did not attach the song. Please check the Reel.`;
+    }
+    return link;
+  } finally {
+    video.stop();
   }
+}
 
-  let finished = false;
-  for (let i = 0; i < 40 && !finished; i++) {
-    await new Promise(resolve => setTimeout(resolve, 15_000));
-    const status = await graph('GET', container.id, { fields: 'status_code,status' });
+async function waitUntilProcessed(containerId: string): Promise<void> {
+  for (let i = 0; i < 40; i++) {
+    await new Promise(resolve => setTimeout(resolve, POLL_MS));
+    const status = await graph('GET', containerId, { fields: 'status_code,status' });
     logger.info(`Processing status: ${status.status_code}`);
+    if (status.status_code === 'FINISHED') return;
     if (status.status_code === 'ERROR' || status.status_code === 'EXPIRED') {
       throw new Error(`Instagram processing failed: ${status.status}`);
     }
-    finished = status.status_code === 'FINISHED';
   }
-  if (!finished) throw new Error('Timed out waiting for Instagram to process the video.');
-
-  const published = await graph('POST', `${config.igUserId}/media_publish`, { creation_id: container.id });
-  const media = await graph('GET', published.id, { fields: 'permalink' }).catch(() => ({}));
-  return media.permalink || published.id;
+  throw new Error('Timed out waiting for Instagram to process the video.');
 }

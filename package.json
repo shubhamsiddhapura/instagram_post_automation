@@ -28,7 +28,7 @@
   "license": "ISC",
   "dependencies": {
     "@hapi/boom": "^10.0.1",
-    "@whiskeysockets/baileys": "^7.0.0-rc11",
+    "@whiskeysockets/baileys": "^7.0.2",
     "chalk": "^4.1.2",
     "dotenv": "^16.4.5",
     "ffmpeg-static": "^5.2.0",
