@@ -188,6 +188,12 @@ export class WhatsAppClient {
             logger.error('⚠️ IMPORTANT: WhatsApp strictly permits ONLY ONE active connection per session. To prevent WhatsApp from revoking your device, please stop the other instance!');
             this._isReconnecting = false;
             await this.stop();
+            // On the server, take the session back later instead of staying offline until a redeploy.
+            // A computer stays stopped, so the two never fight over the connection.
+            if (process.env.RENDER) {
+              logger.info('Will try to reconnect in 10 minutes.');
+              setTimeout(() => this.start(), 10 * 60_000);
+            }
             return;
           }
 
